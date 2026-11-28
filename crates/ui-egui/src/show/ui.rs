@@ -856,6 +856,8 @@ fn finish(app: &mut SlideApp, mut show: Show, f: &Fr, keep: bool) {
     if keep {
         app.show = Some(show);
     } else {
+        crate::monitors::cancel_pending_routing();
+        crate::monitors::restore_editor_window();
         if let Some(host) = app.services.presenter.as_mut() {
             host.close();
         }

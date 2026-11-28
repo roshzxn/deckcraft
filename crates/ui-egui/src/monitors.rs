@@ -27,14 +27,7 @@ pub fn detect_monitors() -> Vec<MonitorInfo> {
                         let is_primary = parts[1].contains('+') && parts[1].contains('*');
                         let geom = parts[2]; // e.g. "1920/340x1080/190+0+0" or "1920/1150x1080/650+1920+0"
                         if let Some((w, h, x, y)) = parse_geometry(geom) {
-                            monitors.push(MonitorInfo {
-                                name,
-                                primary: is_primary,
-                                x,
-                                y,
-                                width: w,
-                                height: h,
-                            });
+                            monitors.push(MonitorInfo { name, primary: is_primary, x, y, width: w, height: h });
                         }
                     }
                 }
@@ -42,14 +35,7 @@ pub fn detect_monitors() -> Vec<MonitorInfo> {
         }
     }
     if monitors.is_empty() {
-        monitors.push(MonitorInfo {
-            name: "Primary".to_string(),
-            primary: true,
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        });
+        monitors.push(MonitorInfo { name: "Primary".to_string(), primary: true, x: 0, y: 0, width: 1920, height: 1080 });
     }
     monitors
 }
@@ -70,21 +56,11 @@ fn get_primary_monitor(monitors: &[MonitorInfo]) -> MonitorInfo {
         .or_else(|| monitors.iter().find(|m| m.x == 0 && m.y == 0))
         .or_else(|| monitors.first())
         .cloned()
-        .unwrap_or(MonitorInfo {
-            name: "Primary".into(),
-            primary: true,
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        })
+        .unwrap_or(MonitorInfo { name: "Primary".into(), primary: true, x: 0, y: 0, width: 1920, height: 1080 })
 }
 
 fn get_extended_monitor(monitors: &[MonitorInfo], primary: &MonitorInfo) -> Option<MonitorInfo> {
-    monitors
-        .iter()
-        .find(|m| m.name != primary.name && (m.x != primary.x || m.y != primary.y || !m.primary))
-        .cloned()
+    monitors.iter().find(|m| m.name != primary.name && (m.x != primary.x || m.y != primary.y || !m.primary)).cloned()
 }
 
 pub fn parse_geometry(geom: &str) -> Option<(u32, u32, i32, i32)> {
@@ -119,11 +95,7 @@ pub fn get_active_routing(choice: &str, swapped: bool) -> (MonitorInfo, MonitorI
     let extended = get_extended_monitor(&monitors, &primary);
 
     let (mut audience_mon, mut presenter_mon) = if let Some(chosen) = monitors.iter().find(|m| m.name.eq_ignore_ascii_case(choice)) {
-        let other = if chosen.name == primary.name {
-            extended.clone().unwrap_or_else(|| primary.clone())
-        } else {
-            primary.clone()
-        };
+        let other = if chosen.name == primary.name { extended.clone().unwrap_or_else(|| primary.clone()) } else { primary.clone() };
         (chosen.clone(), other)
     } else {
         match choice {
@@ -137,11 +109,7 @@ pub fn get_active_routing(choice: &str, swapped: bool) -> (MonitorInfo, MonitorI
             }
             _ => {
                 // "auto" (default): if extended exists, audience goes to extended, presenter stays on primary
-                if let Some(ext) = extended.clone() {
-                    (ext, primary.clone())
-                } else {
-                    (primary.clone(), primary.clone())
-                }
+                if let Some(ext) = extended.clone() { (ext, primary.clone()) } else { (primary.clone(), primary.clone()) }
             }
         }
     };
@@ -157,10 +125,16 @@ pub fn get_active_routing(choice: &str, swapped: bool) -> (MonitorInfo, MonitorI
 /// Returns (audience_pos, presenter_pos).
 pub fn presentation_placement(choice: &str, swapped: bool) -> (egui::Pos2, egui::Pos2) {
     let (aud, pres) = get_active_routing(choice, swapped);
-    (
-        egui::pos2(aud.x as f32, aud.y as f32),
-        egui::pos2(pres.x as f32, pres.y as f32),
-    )
+    (egui::pos2(aud.x as f32, aud.y as f32), egui::pos2(pres.x as f32, pres.y as f32))
+}
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ROUTING_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Invalidate any pending routing workers so they exit immediately without moving windows.
+pub fn cancel_pending_routing() {
+    ROUTING_GENERATION.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Spawns a background thread to route audience and presenter windows on Linux X11/Xwayland.
@@ -169,9 +143,13 @@ pub fn route_presentation(choice: &str, swapped: bool) {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let choice_owned = choice.to_string();
+        let generation = ROUTING_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         std::thread::spawn(move || {
             for attempt in 0..15 {
                 std::thread::sleep(std::time::Duration::from_millis(100));
+                if ROUTING_GENERATION.load(Ordering::SeqCst) != generation {
+                    break;
+                }
                 let done = do_route(&choice_owned, swapped);
                 if done && attempt >= 2 {
                     break;
@@ -183,6 +161,7 @@ pub fn route_presentation(choice: &str, swapped: bool) {
 
 /// Restores the main DeckCraft editor window back to the primary display when presentation ends.
 pub fn restore_editor_window() {
+    cancel_pending_routing();
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         std::thread::spawn(move || {
@@ -191,9 +170,7 @@ pub fn restore_editor_window() {
             let presenter_wids = get_window_ids("Presenter View");
             for wid in audience_wids {
                 if !presenter_wids.contains(&wid) {
-                    let _ = std::process::Command::new("xdotool")
-                        .args(["windowmove", &wid, "50", "50"])
-                        .output();
+                    let _ = std::process::Command::new("xdotool").args(["windowmove", &wid, "50", "50"]).output();
                 }
             }
         });
@@ -202,13 +179,24 @@ pub fn restore_editor_window() {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn get_window_ids(name_pattern: &str) -> Vec<String> {
-    if let Ok(out) = std::process::Command::new("xdotool").args(["search", "--name", name_pattern]).output() {
-        if out.status.success() {
+    let pid = std::process::id().to_string();
+    match std::process::Command::new("xdotool").args(["search", "--onlyvisible", "--pid", &pid, "--name", name_pattern]).output() {
+        Ok(out) if out.status.success() => {
             let s = String::from_utf8_lossy(&out.stdout);
-            return s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+            let wids: Vec<String> = s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+            if !wids.is_empty() {
+                return wids;
+            }
         }
+        _ => {}
     }
-    vec![]
+    match std::process::Command::new("xdotool").args(["search", "--onlyvisible", "--name", name_pattern]).output() {
+        Ok(out) if out.status.success() => {
+            let s = String::from_utf8_lossy(&out.stdout);
+            s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+        }
+        _ => vec![],
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -232,9 +220,8 @@ fn do_route(choice: &str, swapped: bool) -> bool {
 
     // 1. Route Audience window to target screen
     for wid in &audience_wids {
-        let _ = std::process::Command::new("xdotool")
-            .args(["windowmove", wid, &audience_screen.x.to_string(), &audience_screen.y.to_string()])
-            .output();
+        let _ =
+            std::process::Command::new("xdotool").args(["windowmove", wid, &audience_screen.x.to_string(), &audience_screen.y.to_string()]).output();
         routed_any = true;
     }
 
@@ -246,9 +233,7 @@ fn do_route(choice: &str, swapped: bool) -> bool {
         let _ = std::process::Command::new("xdotool")
             .args(["windowsize", wid, &presenter_screen.width.to_string(), &presenter_screen.height.to_string()])
             .output();
-        let _ = std::process::Command::new("xdotool")
-            .args(["windowactivate", wid])
-            .output();
+        let _ = std::process::Command::new("xdotool").args(["windowactivate", wid]).output();
         routed_any = true;
     }
 
@@ -276,14 +261,7 @@ mod tests {
 
     #[test]
     fn test_format_monitor_label() {
-        let m = MonitorInfo {
-            name: "HDMI-1".into(),
-            primary: false,
-            x: 1920,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
+        let m = MonitorInfo { name: "HDMI-1".into(), primary: false, x: 1920, y: 0, width: 1920, height: 1080 };
         let label = format_monitor_label(&m);
         assert!(label.contains("HDMI-1"));
         assert!(label.contains("1920×1080"));

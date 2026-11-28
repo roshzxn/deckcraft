@@ -279,7 +279,8 @@ fn dlg_setup_show(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
     ui.label("Multiple monitors");
     let monitors = crate::monitors::detect_monitors();
     let primary_name = monitors.iter().find(|m| m.primary).map(|m| m.name.clone()).unwrap_or_else(|| "Primary".into());
-    let extended_name = monitors.iter().find(|m| !m.primary && m.name != primary_name).map(|m| m.name.clone()).unwrap_or_else(|| "Second Display".into());
+    let extended_name =
+        monitors.iter().find(|m| !m.primary && m.name != primary_name).map(|m| m.name.clone()).unwrap_or_else(|| "Second Display".into());
 
     let mon_choice = d.fields.entry("monitor".into()).or_insert_with(|| app.ui.presentation_monitor.clone());
     let mon_label = match mon_choice.as_str() {

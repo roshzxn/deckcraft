@@ -13,7 +13,12 @@ pub(super) fn slide_show(app: &mut SlideApp, ui: &mut Ui) {
         }
         let on = app.ui.presenter_view;
         if big_button_ex(ui, Icon::PresenterView, "Presenter\nView", true, false, on).0.clicked() {
-            app.ui.presenter_view = !on;
+            let i = app.session.active().map(|d| d.selection.slide).unwrap_or(0);
+            app.ui.presenter_view = true;
+            app.start_show(i, false);
+            if let Some(s) = app.show.as_mut() {
+                s.presenter = true;
+            }
         }
         big(app, ui, Icon::CustomShow, "Custom\nShow", "app.dialog", json!({"id": "customShow"}));
     });
@@ -56,7 +61,8 @@ pub(super) fn slide_show(app: &mut SlideApp, ui: &mut Ui) {
                 ui.label("Monitor:");
                 let monitors = crate::monitors::detect_monitors();
                 let primary_name = monitors.iter().find(|m| m.primary).map(|m| m.name.clone()).unwrap_or_else(|| "Primary".into());
-                let extended_name = monitors.iter().find(|m| !m.primary && m.name != primary_name).map(|m| m.name.clone()).unwrap_or_else(|| "Second Display".into());
+                let extended_name =
+                    monitors.iter().find(|m| !m.primary && m.name != primary_name).map(|m| m.name.clone()).unwrap_or_else(|| "Second Display".into());
 
                 let cur = app.ui.presentation_monitor.clone();
                 let cur_label = match cur.as_str() {
@@ -64,20 +70,17 @@ pub(super) fn slide_show(app: &mut SlideApp, ui: &mut Ui) {
                     "extended" => format!("Extended ({extended_name})"),
                     _ => format!("Automatic ({extended_name})"),
                 };
-                egui::ComboBox::from_id_salt("slide_show_monitor_select")
-                    .selected_text(cur_label)
-                    .width(180.0)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(cur == "auto", format!("Automatic ({extended_name})")).clicked() {
-                            app.ui.presentation_monitor = "auto".into();
-                        }
-                        if ui.selectable_label(cur == "extended", format!("Extended Display ({extended_name})")).clicked() {
-                            app.ui.presentation_monitor = "extended".into();
-                        }
-                        if ui.selectable_label(cur == "primary", format!("Primary Monitor ({primary_name})")).clicked() {
-                            app.ui.presentation_monitor = "primary".into();
-                        }
-                    });
+                egui::ComboBox::from_id_salt("slide_show_monitor_select").selected_text(cur_label).width(180.0).show_ui(ui, |ui| {
+                    if ui.selectable_label(cur == "auto", format!("Automatic ({extended_name})")).clicked() {
+                        app.ui.presentation_monitor = "auto".into();
+                    }
+                    if ui.selectable_label(cur == "extended", format!("Extended Display ({extended_name})")).clicked() {
+                        app.ui.presentation_monitor = "extended".into();
+                    }
+                    if ui.selectable_label(cur == "primary", format!("Primary Monitor ({primary_name})")).clicked() {
+                        app.ui.presentation_monitor = "primary".into();
+                    }
+                });
             });
             let mut pv = app.ui.presenter_view;
             if ui.checkbox(&mut pv, "Use Presenter View").changed() {

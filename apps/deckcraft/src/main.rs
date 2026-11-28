@@ -154,6 +154,9 @@ fn services(native_wayland: bool) -> Services {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn display_count(window: &winit::window::Window) -> Option<usize> {
     let n = window.available_monitors().collect::<std::collections::BTreeSet<_>>().len();
+    if n >= 2 || deckcraft_ui_egui::monitors::has_second_display() {
+        return Some(n.max(2));
+    }
     (n > 0).then_some(n)
 }
 

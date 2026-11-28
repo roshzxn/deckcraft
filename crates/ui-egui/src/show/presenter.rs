@@ -1,6 +1,6 @@
 use super::keys::keyboard;
-use super::render::{fit, next_rect};
-use super::zoom::{Zoom, grid_indices, paint_grid, see_all_hit, slide_aspect, toggle_blank, zoom_frame};
+use super::render::{fit, next_rect, render_thumb};
+use super::zoom::{Zoom, grid_indices, paint_grid, see_all_hit, slide_aspect, toggle_blank, unit_uv, zoom_frame};
 use super::{Align2, Color32, CornerRadius, Presentation, Rect, RenderOpts, Sense, Show, Stroke, Ui, pos2, theme, vec2};
 
 pub(super) const NOTES_DEFAULT: f32 = 18.0;
@@ -206,18 +206,17 @@ pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::
                     if button(ui, if show.blank == Some(Color32::WHITE) { "White on" } else { "White" }).clicked() {
                         toggle_blank(show, Color32::WHITE);
                     }
+                    let audience_id = egui::ViewportId::ROOT;
+                    let presenter_id = egui::ViewportId::from_hash_of("deckcraft_presenter");
                     if button(ui, "⇄ Swap (F6)").on_hover_text("Swap Slide Show and Presenter View monitors (F6 / Alt+S)").clicked() {
                         show.swapped = !show.swapped;
                         let choice = show.monitor_choice.as_deref().unwrap_or("auto");
                         let (aud_mon, pres_mon) = crate::monitors::get_active_routing(choice, show.swapped);
                         let (aud_pos, pres_pos) = crate::monitors::presentation_placement(choice, show.swapped);
-                        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(aud_pos));
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(pres_pos));
+                        ctx.send_viewport_cmd_to(audience_id, egui::ViewportCommand::OuterPosition(aud_pos));
+                        ctx.send_viewport_cmd_to(presenter_id, egui::ViewportCommand::OuterPosition(pres_pos));
                         crate::monitors::route_presentation(choice, show.swapped);
-                        show.hud_toast = Some((
-                            format!("Slide Show ➔ {} | Presenter View ➔ {}", aud_mon.name, pres_mon.name),
-                            now + 2.5,
-                        ));
+                        show.hud_toast = Some((format!("Slide Show ➔ {} | Presenter View ➔ {}", aud_mon.name, pres_mon.name), now + 2.5));
                     }
                     let choice = show.monitor_choice.as_deref().unwrap_or("auto");
                     let (aud_mon, _) = crate::monitors::get_active_routing(choice, show.swapped);
@@ -235,13 +234,10 @@ pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::
                                     show.swapped = false;
                                     let (new_aud, new_pres) = crate::monitors::get_active_routing(&m.name, false);
                                     let (aud_pos, pres_pos) = crate::monitors::presentation_placement(&m.name, false);
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(aud_pos));
-                                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(pres_pos));
+                                    ctx.send_viewport_cmd_to(audience_id, egui::ViewportCommand::OuterPosition(aud_pos));
+                                    ctx.send_viewport_cmd_to(presenter_id, egui::ViewportCommand::OuterPosition(pres_pos));
                                     crate::monitors::route_presentation(&m.name, false);
-                                    show.hud_toast = Some((
-                                        format!("Slide Show ➔ {} | Presenter View ➔ {}", new_aud.name, new_pres.name),
-                                        now + 2.5,
-                                    ));
+                                    show.hud_toast = Some((format!("Slide Show ➔ {} | Presenter View ➔ {}", new_aud.name, new_pres.name), now + 2.5));
                                 }
                             }
                             ui.separator();
@@ -250,13 +246,10 @@ pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::
                                 let choice = show.monitor_choice.as_deref().unwrap_or("auto");
                                 let (new_aud, new_pres) = crate::monitors::get_active_routing(choice, show.swapped);
                                 let (aud_pos, pres_pos) = crate::monitors::presentation_placement(choice, show.swapped);
-                                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(aud_pos));
-                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(pres_pos));
+                                ctx.send_viewport_cmd_to(audience_id, egui::ViewportCommand::OuterPosition(aud_pos));
+                                ctx.send_viewport_cmd_to(presenter_id, egui::ViewportCommand::OuterPosition(pres_pos));
                                 crate::monitors::route_presentation(choice, show.swapped);
-                                show.hud_toast = Some((
-                                    format!("Slide Show ➔ {} | Presenter View ➔ {}", new_aud.name, new_pres.name),
-                                    now + 2.5,
-                                ));
+                                show.hud_toast = Some((format!("Slide Show ➔ {} | Presenter View ➔ {}", new_aud.name, new_pres.name), now + 2.5));
                             }
                         });
                     if button(ui, if show.presenter_grid { "All slides on" } else { "All slides" }).clicked() {
@@ -264,6 +257,9 @@ pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::
                     }
                     if button(ui, show.zoom_label()).clicked() {
                         show.zoom_key();
+                    }
+                    if button(ui, "End Show").clicked() {
+                        *keep = false;
                     }
                 });
                 ui.add_space(8.0);
@@ -285,9 +281,13 @@ pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::
                     }
                     return;
                 }
-                let left = Rect::from_min_max(avail.min, pos2(avail.min.x + avail.width() * 0.62, avail.max.y));
-                let right = Rect::from_min_max(pos2(left.max.x + 16.0, avail.min.y), avail.max);
-                let cr = fit(Rect::from_min_max(left.min, pos2(left.max.x, left.min.y + left.height() * 0.72)), doc);
+                let filmstrip_height = 120.0_f32;
+                let filmstrip_rect = Rect::from_min_max(pos2(avail.min.x, (avail.max.y - filmstrip_height).max(avail.min.y)), avail.max);
+                let upper_rect = Rect::from_min_max(avail.min, pos2(avail.max.x, (filmstrip_rect.min.y - 8.0).max(avail.min.y)));
+
+                let left = Rect::from_min_max(upper_rect.min, pos2(upper_rect.min.x + upper_rect.width() * 0.60, upper_rect.max.y));
+                let right = Rect::from_min_max(pos2(left.max.x + 16.0, upper_rect.min.y), upper_rect.max);
+                let cr = fit(Rect::from_min_max(left.min, pos2(left.max.x, left.min.y + left.height() * 0.95)), doc);
                 let cr = Rect::from_min_size(left.min, cr.size());
                 if let Some(t) = &cur_tex {
                     ui.painter().image(t.id(), cr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -311,42 +311,6 @@ pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::
                 if let Some(c) = show.blank {
                     ui.painter().rect_filled(cr, CornerRadius::ZERO, c);
                 }
-                // Filmstrip of slide thumbnails below current preview
-                let thumbs_h = (left.height() * 0.22).clamp(70.0, 130.0);
-                let filmstrip_rect = Rect::from_min_max(pos2(left.min.x, left.max.y - thumbs_h), left.max);
-                let mut strip_ui = ui.new_child(egui::UiBuilder::new().max_rect(filmstrip_rect));
-                egui::ScrollArea::horizontal().show(&mut strip_ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (idx, slide) in doc.slides.iter().enumerate() {
-                            let is_current = idx == cur;
-                            let aspect = (doc.slide_size.width / doc.slide_size.height.max(1.0)).clamp(0.5, 3.0) as f32;
-                            let thumb_h = (thumbs_h - 22.0).max(40.0);
-                            let thumb_w = thumb_h * aspect;
-                            let label_text = format!("{}", idx + 1);
-                            let response = ui.allocate_response(vec2(thumb_w, thumb_h + 16.0), Sense::click());
-                            let r = response.rect;
-                            let img_rect = Rect::from_min_size(r.min, vec2(thumb_w, thumb_h));
-                            let bg_color = if is_current {
-                                Color32::from_rgb(0, 120, 215)
-                            } else if response.hovered() {
-                                Color32::from_gray(80)
-                            } else {
-                                Color32::from_gray(45)
-                            };
-                            ui.painter().rect_filled(img_rect, CornerRadius::same(3), bg_color);
-                            let border_color = if is_current { Color32::WHITE } else { Color32::from_gray(100) };
-                            ui.painter().rect_stroke(img_rect, CornerRadius::same(3), Stroke::new(if is_current { 2.0 } else { 1.0 }, border_color), egui::StrokeKind::Inside);
-                            let title = slide.shapes.iter().find(|s| s.text_box || s.text.is_some()).and_then(|s| s.text.as_ref()).map(|t| t.text()).unwrap_or_default();
-                            let summary = if title.trim().is_empty() { format!("Slide {}", idx + 1) } else { title.chars().take(8).collect::<String>() };
-                            ui.painter().text(img_rect.center(), Align2::CENTER_CENTER, summary, theme::font(11.0), if is_current { Color32::WHITE } else { Color32::from_gray(210) });
-                            let num_rect = Rect::from_min_size(pos2(r.min.x, img_rect.max.y + 2.0), vec2(thumb_w, 14.0));
-                            ui.painter().text(num_rect.center(), Align2::CENTER_CENTER, label_text, theme::font(10.0), if is_current { Color32::from_rgb(80, 180, 255) } else { Color32::from_gray(160) });
-                            if response.clicked() {
-                                actions.push(show.state.goto(doc, idx));
-                            }
-                        }
-                    });
-                });
                 let nr = next_rect(right, doc);
                 ui.painter().text(right.min, Align2::LEFT_TOP, "Next", theme::font(13.0), Color32::from_gray(170));
                 match &next_tex {
@@ -361,7 +325,7 @@ pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::
                         }
                     }
                 }
-                let notes_head = Rect::from_min_size(pos2(right.min.x, nr.max.y + 12.0), vec2(right.width(), 28.0));
+                let notes_head = Rect::from_min_size(pos2(right.min.x, nr.max.y + 8.0), vec2(right.width(), 24.0));
                 let mut head = ui.new_child(egui::UiBuilder::new().max_rect(notes_head));
                 head.horizontal(|ui| {
                     ui.label(egui::RichText::new("Notes").size(13.0).color(Color32::from_gray(170)));
@@ -377,6 +341,73 @@ pub(super) fn presenter_window(ctx: &egui::Context, show: &mut Show, doc: &std::
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(notes_rect));
                 egui::ScrollArea::vertical().show(&mut child, |ui| {
                     presenter_notes(ui, notes, show.notes_px);
+                });
+
+                // Bottom Filmstrip of All Slides (click to display)
+                let mut film_ui = ui.new_child(egui::UiBuilder::new().max_rect(filmstrip_rect));
+                film_ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("ALL SLIDES (click to present):").size(12.0).color(Color32::from_gray(180)).strong());
+                    ui.label(egui::RichText::new(format!("{} slides", doc.slides.len())).size(11.0).color(Color32::from_gray(130)));
+                });
+                film_ui.add_space(2.0);
+                egui::ScrollArea::horizontal().id_salt("presenter_filmstrip").show(&mut film_ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let aspect = (doc.slide_size.width / doc.slide_size.height.max(1.0)).clamp(0.5, 3.0) as f32;
+                        let card_h = 68.0_f32;
+                        let card_w = (card_h * aspect).clamp(55.0, 140.0);
+                        for i in 0..doc.slides.len() {
+                            let active = i == cur;
+                            let (rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h + 18.0), Sense::click());
+                            let thumb_rect = Rect::from_min_size(rect.min, vec2(card_w, card_h));
+
+                            let bg = if active { Color32::from_rgb(20, 50, 90) } else { Color32::from_gray(35) };
+                            ui.painter().rect_filled(thumb_rect, CornerRadius::same(3), bg);
+
+                            let tex = match show.thumbs.iter().find(|(k, _)| *k == i).map(|(_, t)| t.clone()) {
+                                Some(t) => Some(t),
+                                None => render_thumb(ui.ctx(), show, doc, i),
+                            };
+                            if let Some(t) = tex {
+                                ui.painter().image(t.id(), thumb_rect, unit_uv(), Color32::WHITE);
+                            }
+
+                            let stroke_color = if active {
+                                Color32::from_rgb(0, 160, 255)
+                            } else if resp.hovered() {
+                                Color32::from_gray(180)
+                            } else {
+                                Color32::from_gray(65)
+                            };
+                            let stroke_width = if active { 2.5 } else { 1.0 };
+                            ui.painter().rect_stroke(
+                                thumb_rect,
+                                CornerRadius::same(3),
+                                Stroke::new(stroke_width, stroke_color),
+                                egui::StrokeKind::Inside,
+                            );
+
+                            let title = doc.slides.get(i).map(|s| s.title()).unwrap_or_default();
+                            let label_text = if active {
+                                format!("▶ {}. {}", i + 1, truncate_slide_title(&title, 12))
+                            } else if !title.trim().is_empty() {
+                                format!("{}. {}", i + 1, truncate_slide_title(&title, 14))
+                            } else {
+                                format!("Slide {}", i + 1)
+                            };
+                            let text_color = if active { Color32::from_rgb(0, 200, 255) } else { Color32::from_gray(200) };
+                            ui.painter().text(
+                                pos2(thumb_rect.center().x, thumb_rect.max.y + 9.0),
+                                Align2::CENTER_CENTER,
+                                label_text,
+                                theme::font(11.0),
+                                text_color,
+                            );
+
+                            if resp.clicked() {
+                                actions.push(show.state.goto(doc, i));
+                            }
+                        }
+                    });
                 });
             });
             if ui.input(|i| i.viewport().close_requested()) {
@@ -400,5 +431,16 @@ pub(super) fn presenter_notes(ui: &mut Ui, notes: &deckcraft_model::text::TextBo
         ui.label(egui::RichText::new("No notes.").size(px).color(color))
     } else {
         crate::notes::view(ui, notes, &crate::notes::Look { size: px, color: Some(color) })
+    }
+}
+
+fn truncate_slide_title(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() > max_chars {
+        let mut r: String = trimmed.chars().take(max_chars).collect();
+        r.push('…');
+        r
+    } else {
+        trimmed.to_string()
     }
 }
