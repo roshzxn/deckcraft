@@ -1,115 +1,119 @@
-use super::{Icon, SlideApp, Ui, big, big_button, big_button_ex, group, json, rows, run};
+use super::{Icon, SlideApp, json};
+use craft::keymap::CommandRef;
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
+use craft::ui::buttons::{Arrangement, Button, ToggleButton};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, TooltipSpec};
+use craft::ui::form::Field;
+use craft::ui::layout_components::Stack;
+use craft::ui::pickers::Select;
 
-// ---------- Slide Show / Record / Review / View ----------
-
-pub(super) fn slide_show(app: &mut SlideApp, ui: &mut Ui) {
-    group(ui, |ui| {
-        if big_button(ui, Icon::PlayFromStart, "Play from\nStart", true).clicked() {
-            app.start_show(app.show_start_index(), false);
-        }
-        if big_button(ui, Icon::PlayFromCurrent, "Play from\nCurrent Slide", true).clicked() {
-            let i = app.session.active().map(|d| d.selection.slide).unwrap_or(0);
-            app.start_show(i, false);
-        }
-        let on = app.ui.presenter_view;
-        if big_button_ex(ui, Icon::PresenterView, "Presenter\nView", true, false, on).0.clicked() {
-            let i = app.session.active().map(|d| d.selection.slide).unwrap_or(0);
-            app.ui.presenter_view = true;
-            app.start_show(i, false);
-            if let Some(s) = app.show.as_mut() {
-                s.presenter = true;
-            }
-        }
-        big(app, ui, Icon::CustomShow, "Custom\nShow", "app.dialog", json!({"id": "customShow"}));
+/// Opens the slide show's start, setup, rehearsal, playback and monitor controls.
+pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("slideShow.start", "Start", Icon::PlayFromStart.id().into()), |ui| {
+        Button::command("show.start").icon(Icon::PlayFromStart.id()).label("Play from Start").arrangement(Arrangement::Stacked).show(ui);
+        Button::command("show.fromCurrent")
+            .icon(Icon::PlayFromCurrent.id())
+            .label("Play from Current Slide")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        let current = app.session.active().map_or(0, |d| d.selection.slide);
+        Button::command(CommandRef::with_params("show.start", json!({"from": current, "presenter": true})))
+            .icon(Icon::PresenterView.id())
+            .label("Presenter View")
+            .arrangement(Arrangement::Stacked)
+            .tooltip("Start slide show in Presenter View (uses external display for audience when connected)")
+            .show(ui);
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "customShow"})))
+            .icon(Icon::CustomShow.id())
+            .label("Custom Show")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
-    group(ui, |ui| {
-        big(app, ui, Icon::SetUpShow, "Set Up\nSlide Show", "app.dialog", json!({"id": "setupShow"}));
-        let hidden = app.session.active().and_then(|d| d.current_slide().map(|s| s.hidden)).unwrap_or(false);
-        if big_button_ex(ui, Icon::HideSlide, "Hide\nSlide", true, false, hidden).0.clicked() {
-            run(app, "slide.hide", json!({}));
-        }
+    row.group(RibbonGroup::new("slideShow.setup", "Set Up", Icon::SetUpShow.id().into()), |ui| {
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "setupShow"})))
+            .icon(Icon::SetUpShow.id())
+            .label("Set Up Slide Show")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        ToggleButton::command("slide.hide").icon(Icon::HideSlide.id()).label("Hide Slide").arrangement(Arrangement::Stacked).show(ui);
     });
-    group(ui, |ui| {
-        if big_button(ui, Icon::RehearseTimings, "Rehearse\nTimings", true).clicked() {
-            app.start_show(app.show_start_index(), false);
-            if let Some(s) = app.show.as_mut() {
-                s.rehearse = true;
-            }
-        }
-        let r = big_button(ui, Icon::Record, "Record", false);
-        let _ = r.on_hover_text("Recording narration needs audio capture (coming soon)");
+    row.group(RibbonGroup::new("slideShow.rehearse", "Rehearse", Icon::RehearseTimings.id().into()), |ui| {
+        Button::command(CommandRef::with_params("show.start", json!({"rehearse": true})))
+            .icon(Icon::RehearseTimings.id())
+            .label("Rehearse Timings")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        Button::new("Record")
+            .icon(Icon::Record.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(false)
+            .tooltip(TooltipSpec::new("Record").disabled_text("Recording narration needs audio capture (coming soon)"))
+            .show(ui);
     });
-    group(ui, |ui| {
-        rows(ui, |ui| {
-            let mut use_t = app.session.active().is_none_or(|d| d.doc.show.use_timings);
-            if ui.checkbox(&mut use_t, "Use Timings").changed() {
-                run(app, "show.setup", json!({"useTimings": use_t}));
+    row.group(RibbonGroup::new("slideShow.options", "Show Options", Icon::SetUpShow.id().into()), |ui| {
+        Stack::new().show(ui, |ui, _| {
+            let timings = app.session.active().is_none_or(|d| d.doc.show.use_timings);
+            let output = Checkbox::new(Bind::given(timings)).label("Use Timings").show(ui);
+            if let Some(value) = output.events.committed() {
+                let _ = app.run("show.setup", json!({"useTimings": value}));
             }
-            let mut narr = app.session.active().is_none_or(|d| !d.doc.show.without_narration);
-            if ui.checkbox(&mut narr, "Play Narrations").changed() {
-                run(app, "show.setup", json!({"noNarration": !narr}));
+            let narration = app.session.active().is_none_or(|d| !d.doc.show.without_narration);
+            let output = Checkbox::new(Bind::given(narration)).label("Play Narrations").show(ui);
+            if let Some(value) = output.events.committed() {
+                let _ = app.run("show.setup", json!({"noNarration": !value}));
             }
-            let mut mc = app.session.active().is_none_or(|d| d.doc.show.show_media_controls);
-            if ui.checkbox(&mut mc, "Show Media Controls").changed() {
-                run(app, "show.setup", json!({"showMediaControls": mc}));
+            let media = app.session.active().is_none_or(|d| d.doc.show.show_media_controls);
+            let output = Checkbox::new(Bind::given(media)).label("Show Media Controls").show(ui);
+            if let Some(value) = output.events.committed() {
+                let _ = app.run("show.setup", json!({"showMediaControls": value}));
             }
         });
     });
-    group(ui, |ui| {
-        rows(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Monitor:");
-                let monitors = crate::monitors::detect_monitors();
-                let primary_name = monitors.iter().find(|m| m.primary).map(|m| m.name.clone()).unwrap_or_else(|| "Primary".into());
-                let extended_name =
-                    monitors.iter().find(|m| !m.primary && m.name != primary_name).map(|m| m.name.clone()).unwrap_or_else(|| "Second Display".into());
-
-                let cur = app.ui.presentation_monitor.clone();
-                let cur_label = match cur.as_str() {
-                    "primary" => format!("Primary ({primary_name})"),
-                    "extended" => format!("Extended ({extended_name})"),
-                    _ => format!("Automatic ({extended_name})"),
-                };
-                egui::ComboBox::from_id_salt("slide_show_monitor_select").selected_text(cur_label).width(180.0).show_ui(ui, |ui| {
-                    if ui.selectable_label(cur == "auto", format!("Automatic ({extended_name})")).clicked() {
-                        app.ui.presentation_monitor = "auto".into();
-                    }
-                    if ui.selectable_label(cur == "extended", format!("Extended Display ({extended_name})")).clicked() {
-                        app.ui.presentation_monitor = "extended".into();
-                    }
-                    if ui.selectable_label(cur == "primary", format!("Primary Monitor ({primary_name})")).clicked() {
-                        app.ui.presentation_monitor = "primary".into();
-                    }
-                });
-            });
-            let mut pv = app.ui.presenter_view;
-            if ui.checkbox(&mut pv, "Use Presenter View").changed() {
-                app.ui.presenter_view = pv;
+    row.group(RibbonGroup::new("slideShow.monitors", "Monitors", Icon::PresenterView.id().into()), |ui| {
+        Stack::new().show(ui, |ui, _| {
+            let ctx = ui.ctx().clone();
+            let detected = crate::monitors::detect_monitors_ctx(Some(&ctx));
+            let current_choice = if app.ui.presentation_monitor == "extended" { "auto".to_string() } else { app.ui.presentation_monitor.clone() };
+            let choices = crate::monitors::monitor_choices(&detected, &current_choice);
+            let entries: Vec<Entry<String>> = choices.into_iter().map(|(k, label)| Entry::new(k, label)).collect();
+            let mut field = Field::new("Monitor")
+                .id_salt("slide_show_monitor")
+                .show(ui, |ui, _| Select::new("Monitor", Bind::given(current_choice.clone()), &entries).show(ui).events.committed().cloned());
+            if let Some(chosen) = field.settle(|_, value| value.take()).flatten() {
+                app.ui.presentation_monitor = chosen;
+            }
+            let pv = app.ui.presenter_view;
+            if let Some(value) = Checkbox::new(Bind::given(pv)).label("Use Presenter View").show(ui).events.committed() {
+                let _ = app.run("show.presenter", json!({"on": value}));
             }
         });
     });
 }
 
-pub(super) fn record(app: &mut SlideApp, ui: &mut Ui) {
-    group(ui, |ui| {
-        let r = big_button(ui, Icon::Cameo, "Cameo", false);
-        let _ = r.on_hover_text("Camera capture is not available yet");
-        if big_button(ui, Icon::PlayFromStart, "From\nBeginning", true).clicked() {
-            app.start_show(app.show_start_index(), false);
-            if let Some(s) = app.show.as_mut() {
-                s.rehearse = true;
-            }
-        }
-        if big_button(ui, Icon::PlayFromCurrent, "From\nCurrent Slide", true).clicked() {
-            let i = app.session.active().map(|d| d.selection.slide).unwrap_or(0);
-            app.start_show(i, false);
-            if let Some(s) = app.show.as_mut() {
-                s.rehearse = true;
-            }
-        }
+/// Opens rehearsal recording and its help link.
+pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("record.start", "Start", Icon::Record.id().into()), |ui| {
+        Button::new("Cameo")
+            .icon(Icon::Cameo.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(false)
+            .tooltip(TooltipSpec::new("Cameo").disabled_text("Camera capture is not available yet"))
+            .show(ui);
+        Button::command(CommandRef::with_params("show.start", json!({"rehearse": true})))
+            .icon(Icon::PlayFromStart.id())
+            .label("From Beginning")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        let from = app.session.active().map_or(0, |d| d.selection.slide);
+        Button::command(CommandRef::with_params("show.start", json!({"from": from, "rehearse": true})))
+            .icon(Icon::PlayFromCurrent.id())
+            .label("From Current Slide")
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
-    group(ui, |ui| {
-        if big_button(ui, Icon::Help, "Learn\nMore", true).clicked() {
+    row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {
+        if Button::new("Learn More").icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
             app.open_url(deckcraft_engine::links::APP_PAGE);
         }
     });
